@@ -1,0 +1,10 @@
+chat_bridge:
+  ros__parameters:
+    sidecar_host: "127.0.0.1"
+    sidecar_port: 8085
+    gateway_duration_sec: 540
+    status_poll_interval_sec: 5.0
+    bot_username: "ros2-chat-bot"
+    enabled_adapters:
+      - "discord"
+    manage_sidecar: true

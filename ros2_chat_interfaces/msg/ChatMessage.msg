@@ -1,0 +1,12 @@
+std_msgs/Header header
+string adapter_name
+string thread_id
+string channel_id
+string message_id
+string user_id
+string user_name
+bool is_dm
+bool is_mention
+string text
+ros2_chat_interfaces/ChatAttachment[] attachments
+string raw_event_json

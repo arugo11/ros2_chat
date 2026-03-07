@@ -1,0 +1,9 @@
+ChatTarget target
+string text
+---
+bool success
+string adapter_name
+string thread_id
+string channel_id
+string message_id
+string error_message

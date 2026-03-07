@@ -1,0 +1,29 @@
+{
+  "name": "ros2-chat-sidecar",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.30.3",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "clean": "rm -rf dist",
+    "dev": "tsx src/server.ts",
+    "start": "node dist/server.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@chat-adapter/discord": "4.17.0",
+    "@chat-adapter/state-memory": "4.17.0",
+    "@chat-adapter/state-redis": "4.17.0",
+    "@hono/node-server": "^1.13.8",
+    "chat": "4.17.0",
+    "dotenv": "^16.6.1",
+    "hono": "^4.7.2"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.50",
+    "tsx": "^4.20.5",
+    "typescript": "^5.7.2",
+    "vitest": "^4.0.18"
+  }
+}
