@@ -48,10 +48,27 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
-        if self.path != '/api/v1/messages':
+        if self.path not in {'/api/v1/messages', '/api/v1/threads'}:
             self.send_error(404)
             return
         _ = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+        if self.path == '/api/v1/threads':
+            body = json.dumps(
+                {
+                    'success': True,
+                    'adapter_name': 'discord',
+                    'thread_id': 'discord:guild:channel:thread-created',
+                    'channel_id': 'discord:guild:channel',
+                    'message_id': 'm-thread',
+                    'error_message': '',
+                }
+            ).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         body = json.dumps(
             {
                 'success': True,
@@ -92,6 +109,17 @@ def test_sidecar_client_health_send_and_events():
     )
     assert result.success is True
     assert result.thread_id.endswith(':thread')
+
+    thread_result = client.create_thread(
+        parent_target_type=1,
+        adapter_name='discord',
+        parent_target_id='12345',
+        thread_title='reception',
+        initial_text='hello',
+        subscribe=True,
+    )
+    assert thread_result.success is True
+    assert thread_result.thread_id.endswith(':thread-created')
 
     events = list(client.iter_events())
     assert len(events) == 1

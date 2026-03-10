@@ -40,6 +40,18 @@ class SendMessageResult:
     error_message: str = ''
 
 
+@dataclass(frozen=True)
+class CreateThreadResult:
+    """Normalized response from the sidecar create-thread API."""
+
+    adapter_name: str
+    channel_id: str
+    message_id: str
+    success: bool
+    thread_id: str
+    error_message: str = ''
+
+
 class ChatSidecarClient:
     """Thin HTTP wrapper around the local Node sidecar."""
 
@@ -81,6 +93,40 @@ class ChatSidecarClient:
             },
         )
         return SendMessageResult(
+            adapter_name=str(payload.get('adapter_name', '')),
+            channel_id=str(payload.get('channel_id', '')),
+            message_id=str(payload.get('message_id', '')),
+            success=bool(payload.get('success', False)),
+            thread_id=str(payload.get('thread_id', '')),
+            error_message=str(payload.get('error_message', '')),
+        )
+
+    def create_thread(
+        self,
+        *,
+        parent_target_type: int,
+        adapter_name: str,
+        parent_target_id: str,
+        thread_title: str,
+        initial_text: str,
+        subscribe: bool,
+    ) -> CreateThreadResult:
+        """Create a thread under a parent channel and optionally subscribe to it."""
+        payload = self._request_json(
+            'POST',
+            '/api/v1/threads',
+            {
+                'parent_target': {
+                    'target_type': int(parent_target_type),
+                    'adapter_name': adapter_name,
+                    'target_id': parent_target_id,
+                },
+                'thread_title': thread_title,
+                'initial_text': initial_text,
+                'subscribe': bool(subscribe),
+            },
+        )
+        return CreateThreadResult(
             adapter_name=str(payload.get('adapter_name', '')),
             channel_id=str(payload.get('channel_id', '')),
             message_id=str(payload.get('message_id', '')),

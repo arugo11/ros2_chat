@@ -1,0 +1,11 @@
+ros2_chat_interfaces/ChatTarget parent_target
+string thread_title
+string initial_text
+bool subscribe
+---
+bool success
+string adapter_name
+string thread_id
+string channel_id
+string message_id
+string error_message

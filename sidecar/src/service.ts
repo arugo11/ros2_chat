@@ -33,6 +33,22 @@ export interface SendMessageResult {
   thread_id: string;
 }
 
+export interface CreateThreadPayload {
+  initial_text: string;
+  parent_target: SendMessagePayload["target"];
+  subscribe: boolean;
+  thread_title: string;
+}
+
+export interface CreateThreadResult {
+  adapter_name: string;
+  channel_id: string;
+  error_message: string;
+  message_id: string;
+  success: boolean;
+  thread_id: string;
+}
+
 export class ChatBridgeService {
   private readonly eventBus = new SidecarEventBus(500);
   private readonly logger: Logger;
@@ -230,6 +246,61 @@ export class ChatBridgeService {
     };
   }
 
+  async createThread(payload: CreateThreadPayload): Promise<CreateThreadResult> {
+    if (!this.chat) {
+      throw new Error("Chat bridge service is not initialized");
+    }
+    if (!this.stateAdapter) {
+      throw new Error("State adapter is not initialized");
+    }
+
+    const normalizedTarget = normalizeSendTarget(
+      {
+        target: payload.parent_target,
+        text: payload.initial_text
+      },
+      this.config.discordGuildId
+    );
+    if (normalizedTarget.type !== "channel") {
+      throw new Error("parent_target must be a CHANNEL target");
+    }
+
+    const adapter = this.getRequiredAdapter(normalizedTarget.adapterName);
+    if (normalizedTarget.adapterName !== "discord") {
+      throw new Error(`Adapter ${normalizedTarget.adapterName} does not support createThread`);
+    }
+    const discordAdapter = adapter as DiscordAdapter;
+
+    const initialMessage = discordAdapter.postChannelMessage
+      ? await discordAdapter.postChannelMessage(normalizedTarget.targetId, payload.initial_text)
+      : await discordAdapter.postMessage(normalizedTarget.targetId, payload.initial_text);
+
+    const channelInfo = discordAdapter.decodeThreadId(normalizedTarget.targetId);
+    const createdThread = await this.createDiscordThreadFromMessage(
+      channelInfo.channelId,
+      initialMessage.id,
+      payload.thread_title
+    );
+    const threadId = discordAdapter.encodeThreadId({
+      guildId: channelInfo.guildId,
+      channelId: channelInfo.channelId,
+      threadId: createdThread.id
+    });
+
+    if (payload.subscribe) {
+      await this.stateAdapter.subscribe(threadId);
+    }
+
+    return {
+      adapter_name: normalizedTarget.adapterName,
+      channel_id: normalizedTarget.targetId,
+      error_message: "",
+      message_id: initialMessage.id,
+      success: true,
+      thread_id: threadId
+    };
+  }
+
   private activeAdapters(): string[] {
     if (!this.chat) {
       return [];
@@ -284,6 +355,43 @@ export class ChatBridgeService {
       throw new Error(`Adapter ${name} is not configured`);
     }
     return adapter;
+  }
+
+  private async createDiscordThreadFromMessage(
+    channelId: string,
+    messageId: string,
+    threadTitle: string
+  ): Promise<{ id: string }> {
+    const botToken = process.env.DISCORD_BOT_TOKEN;
+    if (!botToken) {
+      throw new Error("DISCORD_BOT_TOKEN is required for thread creation");
+    }
+
+    const trimmedTitle = threadTitle.trim();
+    const response = await fetch(
+      `https://discord.com/api/v10/channels/${channelId}/messages/${messageId}/threads`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bot ${botToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          name: trimmedTitle || `Thread ${new Date().toLocaleString()}`,
+          auto_archive_duration: 1440
+        })
+      }
+    );
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`Failed to create Discord thread: ${response.status} ${errorText}`);
+    }
+
+    const payload = await response.json();
+    return {
+      id: String(payload.id || "")
+    };
   }
 
   private registerHandlers(): void {
