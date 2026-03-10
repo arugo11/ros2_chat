@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import types
 
 import rclpy
@@ -17,6 +18,7 @@ from ros2_chat_interfaces.msg import ChatBridgeStatus
 class _FakeClient:
     def __init__(self) -> None:
         self.send_calls = []
+        self.create_thread_calls = []
         self.health_calls = 0
 
     def health(self):
@@ -38,6 +40,17 @@ class _FakeClient:
             message_id='m1',
             success=True,
             thread_id='discord:guild:channel:thread',
+        )
+
+    def create_thread(self, **kwargs):
+        self.create_thread_calls.append(kwargs)
+        return types.SimpleNamespace(
+            adapter_name='discord',
+            channel_id='discord:guild:channel',
+            message_id='m2',
+            success=True,
+            thread_id='discord:guild:channel:thread-created',
+            error_message='',
         )
 
     def iter_events(self, **kwargs):
@@ -105,6 +118,30 @@ def test_chat_bridge_activate_without_managed_sidecar(monkeypatch):
     assert response.success is True
     assert fake_client.send_calls[0]['target_id'] == '12345'
 
+    thread_response = node._handle_create_thread(
+        types.SimpleNamespace(
+            parent_target=types.SimpleNamespace(
+                target_type=1,
+                adapter_name='discord',
+                target_id='12345',
+            ),
+            thread_title='reception-session',
+            initial_text='hello',
+            subscribe=True,
+        ),
+        types.SimpleNamespace(
+            success=False,
+            adapter_name='',
+            thread_id='',
+            channel_id='',
+            message_id='',
+            error_message='',
+        ),
+    )
+    assert thread_response.success is True
+    assert fake_client.create_thread_calls[0]['subscribe'] is True
+    assert thread_response.thread_id.endswith(':thread-created')
+
     node._flush_event_queue()
     assert node._last_status[0] == ChatBridgeStatus.READY
 
@@ -113,4 +150,24 @@ def test_chat_bridge_activate_without_managed_sidecar(monkeypatch):
 
     cleanup_result = node.on_cleanup(LifecycleState(label='inactive', state_id=2))
     assert cleanup_result == TransitionCallbackReturn.SUCCESS
+    node.destroy_node()
+
+
+def test_resolve_sidecar_command_falls_back_to_bundled_node(monkeypatch, tmp_path: Path):
+    node = ChatBridgeNode()
+    sidecar_root = tmp_path / 'sidecar'
+    dist_root = sidecar_root / 'dist'
+    tools_root = tmp_path / '.tools' / 'node-v20.19.5-linux-x64' / 'bin'
+    dist_root.mkdir(parents=True)
+    tools_root.mkdir(parents=True)
+    (dist_root / 'server.js').write_text('console.log("ok")\n', encoding='utf-8')
+    bundled_node = tools_root / 'node'
+    bundled_node.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+    bundled_node.chmod(0o755)
+
+    monkeypatch.setattr('shutil.which', lambda _: None)
+
+    command = node._resolve_sidecar_command(sidecar_root)
+
+    assert command == [str(bundled_node), str(dist_root / 'server.js')]
     node.destroy_node()

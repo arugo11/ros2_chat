@@ -15,6 +15,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ChatBridgeStatus.msg"
   "msg/ChatMessage.msg"
   "msg/ChatTarget.msg"
+  "srv/CreateThread.srv"
   "srv/SendMessage.srv"
   DEPENDENCIES std_msgs builtin_interfaces
 )

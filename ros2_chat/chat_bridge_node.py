@@ -12,9 +12,9 @@ import time
 from typing import Any, Optional
 
 import rclpy
-from rclpy.lifecycle import LifecycleNode
 from rclpy.lifecycle import LifecycleState
 from rclpy.lifecycle import TransitionCallbackReturn
+from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy
 from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
@@ -29,6 +29,7 @@ from ros2_chat.utils import resolve_sidecar_root
 from ros2_chat_interfaces.msg import ChatAttachment
 from ros2_chat_interfaces.msg import ChatBridgeStatus
 from ros2_chat_interfaces.msg import ChatMessage
+from ros2_chat_interfaces.srv import CreateThread
 from ros2_chat_interfaces.srv import SendMessage
 
 
@@ -36,7 +37,7 @@ STARTUP_TIMEOUT_SEC = 30.0
 EVENT_FLUSH_PERIOD_SEC = 0.05
 
 
-class ChatBridgeNode(LifecycleNode):
+class ChatBridgeNode(Node):
     """Expose ROS2-native APIs for the local Chat SDK sidecar."""
 
     def __init__(self) -> None:
@@ -44,6 +45,7 @@ class ChatBridgeNode(LifecycleNode):
         self._incoming_publisher = None
         self._status_publisher = None
         self._send_service = None
+        self._create_thread_service = None
         self._flush_timer = None
         self._health_timer = None
 
@@ -103,21 +105,18 @@ class ChatBridgeNode(LifecycleNode):
         )
 
         if self._incoming_publisher is None:
-            self._incoming_publisher = self.create_lifecycle_publisher(
+            self._incoming_publisher = self.create_publisher(
                 ChatMessage,
                 '~/incoming',
                 incoming_qos,
             )
         if self._status_publisher is None:
-            self._status_publisher = self.create_lifecycle_publisher(
+            self._status_publisher = self.create_publisher(
                 ChatBridgeStatus,
                 '~/status',
                 status_qos,
             )
-
-        transition_result = super().on_configure(state)
-        if transition_result != TransitionCallbackReturn.SUCCESS:
-            return transition_result
+        del state
 
         self._last_status = (
             ChatBridgeStatus.STOPPED,
@@ -132,9 +131,7 @@ class ChatBridgeNode(LifecycleNode):
 
     def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:
         """Start publishers, optional sidecar process, and event consumption."""
-        transition_result = super().on_activate(state)
-        if transition_result != TransitionCallbackReturn.SUCCESS:
-            return transition_result
+        del state
 
         self._publish_status(
             ChatBridgeStatus.STARTING,
@@ -147,7 +144,10 @@ class ChatBridgeNode(LifecycleNode):
 
         try:
             if self._manage_sidecar:
-                self._start_sidecar_process()
+                if self._try_reuse_existing_sidecar():
+                    self.get_logger().info('Reusing existing sidecar instance')
+                else:
+                    self._start_sidecar_process()
             self._wait_for_sidecar_ready()
             self._create_runtime_entities()
             self._start_event_stream()
@@ -172,6 +172,7 @@ class ChatBridgeNode(LifecycleNode):
 
     def on_deactivate(self, state: LifecycleState) -> TransitionCallbackReturn:
         """Stop event consumption and sidecar process."""
+        del state
         self._publish_status(
             ChatBridgeStatus.STOPPED,
             tuple(self._enabled_adapters),
@@ -184,10 +185,11 @@ class ChatBridgeNode(LifecycleNode):
         self._destroy_runtime_entities()
         self._stop_sidecar_process()
         self._last_health = None
-        return super().on_deactivate(state)
+        return TransitionCallbackReturn.SUCCESS
 
     def on_cleanup(self, state: LifecycleState) -> TransitionCallbackReturn:
         """Cleanup publishers and subprocess resources."""
+        del state
         self._stop_event_stream()
         self._destroy_runtime_entities()
         self._stop_sidecar_process()
@@ -197,14 +199,20 @@ class ChatBridgeNode(LifecycleNode):
         if self._status_publisher is not None:
             self.destroy_publisher(self._status_publisher)
             self._status_publisher = None
-        return super().on_cleanup(state)
+        return TransitionCallbackReturn.SUCCESS
 
     def on_shutdown(self, state: LifecycleState) -> TransitionCallbackReturn:
         """Ensure subprocess and threads are stopped."""
+        del state
         self._stop_event_stream()
         self._destroy_runtime_entities()
         self._stop_sidecar_process()
-        return super().on_shutdown(state)
+        return TransitionCallbackReturn.SUCCESS
+
+    def destroy_node(self) -> bool:
+        self.on_shutdown(LifecycleState(label='shutdown', state_id=0))
+        self.on_cleanup(LifecycleState(label='cleanup', state_id=0))
+        return super().destroy_node()
 
     def _declare_parameters_once(self) -> None:
         defaults = [
@@ -238,6 +246,12 @@ class ChatBridgeNode(LifecycleNode):
                 '~/send_message',
                 self._handle_send_message,
             )
+        if self._create_thread_service is None:
+            self._create_thread_service = self.create_service(
+                CreateThread,
+                '~/create_thread',
+                self._handle_create_thread,
+            )
         if self._flush_timer is None:
             self._flush_timer = self.create_timer(EVENT_FLUSH_PERIOD_SEC, self._flush_event_queue)
         if self._health_timer is None:
@@ -250,6 +264,9 @@ class ChatBridgeNode(LifecycleNode):
         if self._send_service is not None:
             self.destroy_service(self._send_service)
             self._send_service = None
+        if self._create_thread_service is not None:
+            self.destroy_service(self._create_thread_service)
+            self._create_thread_service = None
         if self._flush_timer is not None:
             self.destroy_timer(self._flush_timer)
             self._flush_timer = None
@@ -273,6 +290,38 @@ class ChatBridgeNode(LifecycleNode):
                 adapter_name=request.target.adapter_name,
                 target_id=request.target.target_id,
                 text=request.text,
+            )
+        except SidecarClientError as exc:
+            response.success = False
+            response.error_message = str(exc)
+            return response
+
+        response.success = result.success
+        response.adapter_name = result.adapter_name
+        response.thread_id = result.thread_id
+        response.channel_id = result.channel_id
+        response.message_id = result.message_id
+        response.error_message = result.error_message
+        return response
+
+    def _handle_create_thread(
+        self,
+        request: CreateThread.Request,
+        response: CreateThread.Response,
+    ) -> CreateThread.Response:
+        if self._client is None:
+            response.success = False
+            response.error_message = 'Sidecar client not configured'
+            return response
+
+        try:
+            result = self._client.create_thread(
+                parent_target_type=request.parent_target.target_type,
+                adapter_name=request.parent_target.adapter_name,
+                parent_target_id=request.parent_target.target_id,
+                thread_title=request.thread_title,
+                initial_text=request.initial_text,
+                subscribe=request.subscribe,
             )
         except SidecarClientError as exc:
             response.success = False
@@ -509,6 +558,17 @@ class ChatBridgeNode(LifecycleNode):
         self._stdout_thread.start()
         self._stderr_thread.start()
 
+    def _try_reuse_existing_sidecar(self) -> bool:
+        if self._client is None:
+            return False
+        try:
+            health = self._client.health()
+        except SidecarClientError:
+            return False
+        self._last_health = health
+        self._publish_status_from_health(health)
+        return True
+
     def _build_sidecar_runtime_env(self) -> dict[str, str]:
         runtime: dict[str, str] = {
             'ROS2_CHAT_HTTP_HOST': self._sidecar_host,
@@ -527,6 +587,10 @@ class ChatBridgeNode(LifecycleNode):
         if dist_entry.is_file() and node_executable:
             return [node_executable, str(dist_entry)]
 
+        bundled_node = self._find_bundled_node(sidecar_root)
+        if dist_entry.is_file() and bundled_node is not None:
+            return [str(bundled_node), str(dist_entry)]
+
         pnpm_executable = shutil.which('pnpm')
         source_entry = sidecar_root / 'src' / 'server.ts'
         if pnpm_executable and source_entry.is_file():
@@ -535,6 +599,16 @@ class ChatBridgeNode(LifecycleNode):
         raise RuntimeError(
             'Sidecar runtime not found. Run scripts/bootstrap_sidecar.sh and ensure Node.js 20+ is installed.'
         )
+
+    def _find_bundled_node(self, sidecar_root: Path) -> Path | None:
+        tools_root = sidecar_root.parent / '.tools'
+        if not tools_root.is_dir():
+            return None
+
+        for candidate in sorted(tools_root.glob('node-*/bin/node'), reverse=True):
+            if candidate.is_file() and candidate.stat().st_mode & 0o111:
+                return candidate
+        return None
 
     def _relay_stream(self, stream, label: str) -> None:
         if stream is None:
@@ -571,6 +645,12 @@ def main(args: list[str] | None = None) -> None:
     rclpy.init(args=args)
     node = ChatBridgeNode()
     try:
+        configure_result = node.on_configure(LifecycleState(label='unconfigured', state_id=1))
+        if configure_result != TransitionCallbackReturn.SUCCESS:
+            raise RuntimeError(f'chat_bridge configure failed: {configure_result}')
+        activate_result = node.on_activate(LifecycleState(label='inactive', state_id=2))
+        if activate_result != TransitionCallbackReturn.SUCCESS:
+            raise RuntimeError(f'chat_bridge activate failed: {activate_result}')
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass

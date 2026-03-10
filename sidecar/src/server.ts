@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { loadConfig } from "./config.js";
 import { ChatBridgeService } from "./service.js";
+import type { CreateThreadPayload } from "./service.js";
 import type { SendMessagePayload } from "./targets.js";
 
 const config = loadConfig();
@@ -27,6 +28,26 @@ app.post("/api/v1/messages", async (context) => {
   try {
     const payload = await context.req.json<SendMessagePayload>();
     const result = await bridge.sendMessage(payload);
+    return context.json(result);
+  } catch (error) {
+    return context.json(
+      {
+        adapter_name: "",
+        channel_id: "",
+        error_message: String(error),
+        message_id: "",
+        success: false,
+        thread_id: ""
+      },
+      400
+    );
+  }
+});
+
+app.post("/api/v1/threads", async (context) => {
+  try {
+    const payload = await context.req.json<CreateThreadPayload>();
+    const result = await bridge.createThread(payload);
     return context.json(result);
   } catch (error) {
     return context.json(
